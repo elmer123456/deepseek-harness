@@ -289,6 +289,31 @@ export function apply(ctx: Context, config: Config): void {
     )
   }
 
+  const resolveFallbackApiKey = async (
+    provider: string,
+    profile: ResolvedPiAiProviderProfile,
+  ): Promise<string | undefined> => {
+    const ref = profile.apiKeyFallbackEnv
+    if (ref === undefined) return undefined
+    const credentials = ctx.get('credentials')
+    const hit = credentials !== undefined
+      ? (await credentials.resolve(ref))?.value
+      : launchEnvironmentOf(ctx).get(ref)?.value
+    if (hit === undefined || hit.length === 0) {
+      throw new LlmError(
+        `llm-pi-ai: backup credential for provider route "${provider}" resolves ${ref}, which is not set`,
+        'MISSING_CREDENTIAL',
+      )
+    }
+    const checked = normalizeApiKey(hit)
+    if (checked.ok) return checked.value
+    const defect: Record<ApiKeyRejection, string> = {
+      empty: 'is blank',
+      illegalCharacters: 'contains characters no HTTP header can carry',
+    }
+    throw new LlmError(`llm-pi-ai: the backup API key resolved from ${ref} ${defect[checked.reason]}`, INVALID_CREDENTIAL_CODE)
+  }
+
   // One store and one ambient context for the whole plugin instance: both read
   // through `ctx` per call, so they stay correct across the collection rebuilds
   // a configuration change causes, and a sign-in survives one.
@@ -296,6 +321,7 @@ export function apply(ctx: Context, config: Config): void {
   const adapter = new PiAiAdapter({
     profiles,
     resolveApiKey,
+    resolveFallbackApiKey,
     auth,
     prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
     resolveAttachments: () => ctx.get('attachments'),
