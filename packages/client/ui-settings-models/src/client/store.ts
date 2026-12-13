@@ -122,6 +122,10 @@ export interface ProviderRow {
   apiKeyEnv: string | undefined
   /** Credential state for {@link apiKeyEnv}, once described. */
   credential: CredentialInfo | undefined
+  /** Optional secondary credential reference for rate-limit failover. */
+  apiKeyFallbackEnv?: string
+  /** Redacted state for {@link apiKeyFallbackEnv}. */
+  fallbackCredential?: CredentialInfo
   /**
    * Credential state for the page's derived `<ROUTE>_API_KEY`, described only
    * while the profile names no reference — the provider-card seat's
@@ -157,6 +161,11 @@ export interface ModelsSettingsState {
  */
 export function deriveKeyRef(provider: string): string {
   return `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+}
+
+/** Stable credential reference derived from a provider's primary-key reference. */
+export function deriveFallbackKeyRef(apiKeyRef: string): string {
+  return `${apiKeyRef}_FALLBACK`
 }
 
 /**
@@ -214,6 +223,19 @@ function apiKeyEnvOf(
   const profile = schema.getPath(namespace.value, path)
   if (typeof profile !== 'object' || profile === null) return undefined
   const ref = (profile as { apiKeyEnv?: unknown }).apiKeyEnv
+  return typeof ref === 'string' && ref.length > 0 ? ref : undefined
+}
+
+/** The optional backup credential reference on a resolved provider profile. */
+function apiKeyFallbackEnvOf(
+  namespace: SettingsNamespaceView | undefined,
+  path: readonly string[],
+  schema: SettingsSchemaOperations,
+): string | undefined {
+  if (namespace === undefined) return undefined
+  const profile = schema.getPath(namespace.value, path)
+  if (typeof profile !== 'object' || profile === null) return undefined
+  const ref = (profile as { apiKeyFallbackEnv?: unknown }).apiKeyFallbackEnv
   return typeof ref === 'string' && ref.length > 0 ? ref : undefined
 }
 
@@ -292,12 +314,16 @@ export class ModelsSettingsStore {
         && entry.settingsPath.length > 0
         && this.schema.hasPath(namespace.user, entry.settingsPath)
         && !this.schema.hasPath(namespace.base, entry.settingsPath)
+      const apiKeyFallbackEnv = entry.provider === 'deepseek-account'
+        ? undefined
+        : apiKeyFallbackEnvOf(namespace, entry.settingsPath, this.schema)
       return {
         entry,
         configured,
         removable,
         adapterNs: namespace === undefined ? entry.settingsNs : adapterNsOf(namespace, namespaces.get(PI_AI_ADAPTER_NS), this.schema),
         apiKeyEnv: entry.provider === 'deepseek-account' ? undefined : apiKeyEnvOf(namespace, entry.settingsPath, this.schema),
+        ...apiKeyFallbackEnv === undefined ? {} : { apiKeyFallbackEnv },
         credential: undefined,
       }
     })
@@ -308,8 +334,10 @@ export class ModelsSettingsStore {
           && catalog.value.groups.some(group => group.id === 'deepseek-account' && group.models.length > 0)
       }
     }
-    const refs = [...new Set(rows.filter(row => row.entry.provider !== 'deepseek-account').flatMap(row =>
-      row.apiKeyEnv === undefined ? [deriveKeyRef(row.entry.provider), ...row.entry.nativeAuth?.env ?? []] : [row.apiKeyEnv]))]
+    const refs = [...new Set(rows.filter(row => row.entry.provider !== 'deepseek-account').flatMap(row => [
+      ...(row.apiKeyEnv === undefined ? [deriveKeyRef(row.entry.provider), ...row.entry.nativeAuth?.env ?? []] : [row.apiKeyEnv]),
+      ...(row.apiKeyFallbackEnv === undefined ? [] : [row.apiKeyFallbackEnv]),
+    ]))]
     const credentials: Record<string, CredentialInfo> = {}
     let credentialError: string | null = null
     // credentials.describe accepts at most 64 references per request.
@@ -334,6 +362,8 @@ export class ModelsSettingsStore {
         return {
           ...row,
           ...named === undefined ? {} : { credential: named },
+          ...row.apiKeyFallbackEnv === undefined || credentials[row.apiKeyFallbackEnv] === undefined
+            ? {} : { fallbackCredential: credentials[row.apiKeyFallbackEnv] },
           ...derived === undefined ? {} : { derivedCredential: derived },
           ...credentialError === null ? { credentialChecks: Object.fromEntries(
             (row.apiKeyEnv === undefined ? row.entry.nativeAuth?.env ?? [] : [row.apiKeyEnv])
