@@ -6,7 +6,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import Schema from '@deepseek-ai/schemastery'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { settingsSchema } from './settings-schema.client.ts'
-import { adapterNsOf, deriveKeyRef, joinProviderDirectory, ModelsSettingsStore, providerUsable } from '../src/client/store.ts'
+import { adapterNsOf, deriveFallbackKeyRef, deriveKeyRef, joinProviderDirectory, ModelsSettingsStore, providerUsable } from '../src/client/store.ts'
 
 it.each([
   ['anthropic', 'ANTHROPIC_API_KEY'],
@@ -16,6 +16,10 @@ it.each([
   ['constructor', 'CONSTRUCTOR_API_KEY'],
 ])('stores a typed key for route %s under a reference derived from the route id', (provider, ref) => {
   expect(deriveKeyRef(provider)).toBe(ref)
+})
+
+it('derives a separate stable reference for a provider backup key', () => {
+  expect(deriveFallbackKeyRef(deriveKeyRef('openrouter'))).toBe('OPENROUTER_API_KEY_FALLBACK')
 })
 
 it('carries the endpoint and native authentication the adapter reports onto the row', () => {
@@ -209,6 +213,26 @@ describe('ModelsSettingsStore', () => {
     // A route without a mounted namespace keeps its directory address as its adapter.
     expect(byProvider.get('ghost')).toMatchObject({ configured: false, removable: false, adapterNs: '' })
     expect(state.namespaces.get('llm-pi-ai')?.ns).toBe('llm-pi-ai')
+  })
+
+  it('reads the backup credential reference without exposing its value', async () => {
+    const namespaces = structuredClone(NAMESPACES) as SettingsNamespaceView[]
+    const piAi = namespaces.find(view => view.ns === 'llm-pi-ai')!
+    const value = piAi.value as { providers: { openai: Record<string, JsonValue> } }
+    value.providers.openai.apiKeyFallbackEnv = 'OPENAI_BACKUP'
+    const { ctx, mirror, seenRefs } = api({
+      describeSettings: () => Promise.resolve(remoteOk({ writable: true, hasDocument: false, namespaces })),
+      describeCredentials: refs => Promise.resolve(remoteOk(Object.fromEntries(refs.map(ref => [
+        ref, { configured: ref === 'OPENAI_BACKUP', writable: true, masked: '••••••••' },
+      ])))),
+    })
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror)
+    await store.load()
+    expect(seenRefs[0]).toContain('OPENAI_BACKUP')
+    expect(store.store.getSnapshot().rows.find(row => row.entry.provider === 'openai')).toMatchObject({
+      apiKeyFallbackEnv: 'OPENAI_BACKUP',
+      fallbackCredential: { configured: true, masked: '••••••••' },
+    })
   })
 
   it('names the pi-ai adapter for a namespace whose whole form is a pi-ai profile, and the namespace itself otherwise', async () => {
