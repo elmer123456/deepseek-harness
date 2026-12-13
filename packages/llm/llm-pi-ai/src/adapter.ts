@@ -106,6 +106,12 @@ export interface PiAiAdapterOptions {
    */
   resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
   /**
+   * Resolve a profile's optional backup key only after its primary request
+   * finishes with RATE_LIMIT. Keeping this lazy lets an unavailable backup
+   * leave the primary route usable until failover is actually needed.
+   */
+  resolveFallbackApiKey?: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
+  /**
    * How every collection this adapter builds resolves auth the request-level
    * `apiKey` override does not cover. Required rather than optional: a
    * collection built without them gets pi-ai's in-memory default store, which
@@ -515,39 +521,72 @@ export class PiAiAdapter extends LlmAdapter {
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
-      // The last response decides: pi-ai reports each one, and a call it
-      // resends ends on the response to the request it sent last.
-      let lastResponse: ProviderResponse | undefined
-      const events = snapshot.models.streamSimple(model, context, {
-        ...profileOptions(profile, reasoning, apiKey),
-        onResponse: (response) => { lastResponse = response },
-        ...options.temperature === undefined ? {} : { temperature: options.temperature },
-        ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
-        ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
-        signal: watchdog.signal,
-        headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
-      })
-      const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
-      const iterator = chunks[Symbol.asyncIterator]()
-      let exhausted = false
-      try {
-        while (true) {
-          const result = await watchdog.next(iterator)
-          if (result.done) {
-            exhausted = true
-            return
+      /**
+       * Send the already-built conversation context with one key. A fresh
+       * provider stream is required for each key; the input messages and
+       * replay digest remain identical across attempts.
+       * @param attemptKey - credential for this attempt.
+       * @returns terminal Harness chunks from the provider attempt.
+       */
+      const adapterConfig = this.config
+      const attempt = async function* (attemptKey: string | undefined): AsyncGenerator<StreamChunk> {
+        let lastResponse: ProviderResponse | undefined
+        const events = snapshot.models.streamSimple(model, context, {
+          ...profileOptions(profile, reasoning, attemptKey),
+          onResponse: (response) => { lastResponse = response },
+          ...options.temperature === undefined ? {} : { temperature: options.temperature },
+          ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
+          ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
+          signal: watchdog.signal,
+          headers: requestHeaders(profile.headers, options, model.baseUrl, adapterConfig.prepareHeaders),
+        })
+        const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
+        const iterator = chunks[Symbol.asyncIterator]()
+        let exhausted = false
+        try {
+          while (true) {
+            const result = await watchdog.next(iterator)
+            if (result.done) {
+              exhausted = true
+              return
+            }
+            yield result.value
           }
-          yield result.value
-        }
-      } finally {
-        if (!exhausted) {
-          consumer.abort('pi-ai stream consumer stopped')
-          // A demand the deadline abandoned can stay pending forever, and this
-          // generator queues its return behind it; the abort above owns SDK termination.
-          /* v8 ignore next -- the detached drain only rejects while unwinding an abandoned stream. */
-          void iterator.return(undefined).catch(() => {})
+        } finally {
+          if (!exhausted) {
+            consumer.abort('pi-ai stream consumer stopped')
+            // A demand the deadline abandoned can stay pending forever, and this
+            // generator queues its return behind it; the abort above owns SDK termination.
+            /* v8 ignore next -- the detached drain only rejects while unwinding an abandoned stream. */
+            void iterator.return(undefined).catch(() => {})
+          }
         }
       }
+
+      if (profile.apiKeyFallbackEnv === undefined) {
+        yield* attempt(apiKey)
+        return
+      }
+
+      // Do not expose a partial answer from the rate-limited request. The
+      // assembler commits only the successful attempt, so the user sees one
+      // assistant turn and the retry receives the original full conversation.
+      const primaryChunks: StreamChunk[] = []
+      for await (const chunk of attempt(apiKey)) primaryChunks.push(chunk)
+      const terminal = primaryChunks.at(-1)
+      const rateLimited = terminal?.type === 'finish'
+        && terminal.reason.kind === 'error'
+        && terminal.reason.failure.code === 'RATE_LIMIT'
+      if (!rateLimited || this.config.resolveFallbackApiKey === undefined) {
+        yield* primaryChunks
+        return
+      }
+      const fallbackKey = await this.config.resolveFallbackApiKey(options.provider, profile)
+      if (fallbackKey === undefined || fallbackKey === apiKey) {
+        yield* primaryChunks
+        return
+      }
+      yield* attempt(fallbackKey)
     } catch (error: unknown) {
       if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
         throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
