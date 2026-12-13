@@ -108,6 +108,8 @@ export type {
 export interface PiAiProviderProfile {
   /** Credential reference (environment-variable name) resolved per request through `ctx.credentials`. */
   apiKeyEnv?: string
+  /** Optional second credential reference used only after an HTTP rate-limit response. */
+  apiKeyFallbackEnv?: string
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
   /**
@@ -217,13 +219,15 @@ export interface PiAiProviderProfile {
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
 export interface ResolvedPiAiProviderProfile
-  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes'> {
+  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'apiKeyFallbackEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes'> {
   /** Harness route key and the `Models` collection key (the configuration dict key). */
   provider: string
   /** Resolved display name for selectors and configuration surfaces. */
   displayName: string
   /** Validated credential reference, when one is configured. */
   apiKeyEnv?: CredentialRef
+  /** Validated backup credential reference, only tried after a rate limit. */
+  apiKeyFallbackEnv?: CredentialRef
   /** Positive finite provider-idle interval after defaulting. */
   streamIdleTimeoutMs: number
   /** Positive request-level base64 image payload bound after defaulting. */
@@ -380,6 +384,7 @@ const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 
 const profile = z.object({
   apiKeyEnv: z.string().role('credential-ref'),
+  apiKeyFallbackEnv: z.string().role('credential-ref'),
   displayName: z.string(),
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
@@ -589,19 +594,28 @@ export function resolveProfiles(
         ...source.api === undefined ? {} : { api: source.api },
         ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
         models: catalog.models,
-        namesCredential: source.apiKeyEnv !== undefined,
+        namesCredential: source.apiKeyEnv !== undefined || source.apiKeyFallbackEnv !== undefined,
       })
     } catch (error) {
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       catalogError ??= error.message
     }
-    const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source
+    const {
+      apiKeyEnv,
+      apiKeyFallbackEnv,
+      retryPolicy,
+      models: _models,
+      displayName: _displayName,
+      requestImageMaxBytes,
+      ...rest
+    } = source
     resolved.set(provider, {
       ...rest,
       ...requestImageMaxBytes === undefined ? {} : { maxImageBytes: requestImageMaxBytes },
       provider,
       displayName,
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
+      ...apiKeyFallbackEnv === undefined ? {} : { apiKeyFallbackEnv: credentialRef(apiKeyFallbackEnv) },
       streamIdleTimeoutMs,
       maxRequestImageBytes,
       maxRequestImages,
