@@ -18,6 +18,29 @@ const routeWith = (profile: Record<string, unknown>): (() => unknown) =>
 const configWith = (model: Record<string, unknown>): (() => unknown) =>
   routeWith({ models: [{ id: 'm', ...model }] })
 
+describe('rate-limit backup credentials', () => {
+  it('keeps only credential references in the resolved profile', () => {
+    const profile = resolveProfiles({
+      'acme-gateway': {
+        api: 'openai-completions',
+        baseURL: 'https://acme.test',
+        models: [{ id: 'm' }],
+        apiKeyEnv: 'PRIMARY_KEY',
+        apiKeyFallbackEnv: 'BACKUP_KEY',
+      },
+    }).get('acme-gateway')
+    expect(profile).toMatchObject({
+      apiKeyEnv: 'PRIMARY_KEY',
+      apiKeyFallbackEnv: 'BACKUP_KEY',
+    })
+    expect(profile).not.toHaveProperty('apiKeyFallback')
+  })
+
+  it('rejects a backup reference that is not a credential reference string', () => {
+    expect(() => routeWith({ apiKeyFallbackEnv: 17 })()).toThrow()
+  })
+})
+
 describe('reasoning schema boundary', () => {
   it('accepts an empty provider section and propagates unexpected catalog failures', () => {
     expect(() => { assertServiceable({}) }).not.toThrow()
