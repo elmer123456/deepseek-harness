@@ -46,3 +46,5 @@ jobs:
         run: pnpm run build:native-system
       - name: Run full unit and integration test suite
         run: pnpm exec vitest run --testTimeout=30000
+        env:
+          TMPDIR: ${{ runner.temp }}
