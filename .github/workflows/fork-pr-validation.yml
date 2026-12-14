@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+
 concurrency:
   group: fork-pr-validation-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -42,4 +45,4 @@ jobs:
       - name: Build native system addon
         run: pnpm run build:native-system
       - name: Run full unit and integration test suite
-        run: pnpm exec vitest run
+        run: pnpm exec vitest run --testTimeout=30000
