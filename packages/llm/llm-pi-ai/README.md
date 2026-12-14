@@ -35,7 +35,7 @@ Choose this adapter when the same composition serves several providers, when a r
 
 ### Configure provider routes
 
-Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery. An optional `apiKeyFallbackEnv` reference is attempted only after the primary stream ends with `RATE_LIMIT` (HTTP 429). The adapter buffers that first attempt so partial text, tool calls, and usage are not committed; it retries the same model request with the same conversation context and the backup key. It does not rotate on authentication failures, server errors, or account quota/balance exhaustion. Keys on one account may share limits, so a second key cannot bypass an account-wide limit.
+Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery. An optional `apiKeyFallbackEnv` reference is attempted if the primary stream ends with `RATE_LIMIT` (HTTP 429) before any content, reasoning, or tool call has been emitted. The adapter streams responses immediately; once output has begun, it reports the error instead of retrying and duplicating the partial response. An eligible retry uses the same model request and conversation context with the backup key. It does not rotate on authentication failures, server errors, or account quota/balance exhaustion. Keys on one account may share limits, so a second key cannot bypass an account-wide limit.
 
 ```yaml
 - name: '@deepseek-ai/dsh-llm-pi-ai'
@@ -80,7 +80,7 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | Field | Default | Meaning |
 |---|---|---|
 | `apiKeyEnv` | absent | Credential reference resolved per request; omission defers to pi-ai ambient discovery |
-| `apiKeyFallbackEnv` | absent | Optional second credential reference; tried once only after the primary attempt returns `RATE_LIMIT` |
+| `apiKeyFallbackEnv` | absent | Optional second credential reference; tried once after `RATE_LIMIT` only if no output has been emitted |
 | `displayName` | provider name | Label shown by selector surfaces |
 | `api` | catalog protocol | Wire protocol; only needed for routes the catalog does not supply |
 | `baseURL` | catalog endpoint | Endpoint of every model on the route |
