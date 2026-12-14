@@ -1540,3 +1540,28 @@ it.each([
   expect(JSON.stringify(server.requests[0])).toContain(`${expected.width}x${expected.height}`)
   expect(ref).toMatchObject({ width: 1146, height: 3657 })
 })
+it('streams primary output while a backup key is configured', async () => {
+  vi.stubEnv('PI_FALLBACK_KEY', 'backup-test-key')
+  const server = await mockServer([{ events: textEvents.slice(0, 2), holdOpen: true }])
+  const ctx = await harness(server.url, { apiKeyFallbackEnv: 'PI_FALLBACK_KEY' })
+  const controller = new AbortController()
+  const iterator = ctx.llm.stream({
+    provider: 'deepseek', model: 'deepseek-flash', messages: [], signal: controller.signal,
+  })[Symbol.asyncIterator]()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  onTestFinished(async () => {
+    clearTimeout(timer)
+    controller.abort()
+    await iterator.return?.()
+  })
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error('output was buffered until the stream ended')) }, 3000)
+  })
+  expect(await Promise.race([iterator.next(), timeout])).toMatchObject({
+    done: false, value: { type: 'block-start', blockType: 'text' },
+  })
+  expect(await Promise.race([iterator.next(), timeout])).toMatchObject({
+    done: false, value: { type: 'text-delta', text: 'hello' },
+  })
+  expect(server.requests).toHaveLength(1)
+})
