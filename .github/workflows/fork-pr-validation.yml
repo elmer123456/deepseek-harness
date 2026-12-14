@@ -13,10 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  focused-tests:
+  full-tests:
     if: github.event.pull_request.number == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       DSH_TELEMETRY_DISABLED: '1'
       CI: 'true'
@@ -41,11 +41,5 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build native system addon
         run: pnpm run build:native-system
-      - name: Run focused provider and settings tests
-        run: >-
-          pnpm exec vitest run
-          packages/llm/llm-pi-ai/tests/adapter.spec.ts
-          packages/llm/llm-pi-ai/tests/config.spec.ts
-          packages/client/ui-settings-models/tests/components.client.spec.tsx
-          packages/client/ui-settings-models/tests/provider-form.client.spec.tsx
-          packages/client/ui-settings-models/tests/store.client.spec.ts
+      - name: Run full unit and integration test suite
+        run: pnpm exec vitest run
