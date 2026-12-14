@@ -568,25 +568,34 @@ export class PiAiAdapter extends LlmAdapter {
         return
       }
 
-      // Do not expose a partial answer from the rate-limited request. The
-      // assembler commits only the successful attempt, so the user sees one
-      // assistant turn and the retry receives the original full conversation.
-      const primaryChunks: StreamChunk[] = []
-      for await (const chunk of attempt(apiKey)) primaryChunks.push(chunk)
-      const terminal = primaryChunks.at(-1)
-      const rateLimited = terminal?.type === 'finish'
+      // Stream content immediately. Retrying after any block has been emitted
+      // would duplicate or corrupt the assistant turn, so only retry an early
+      // rate limit before any content, reasoning, or tool call is exposed.
+      let emitted = false
+      let usage: StreamChunk | undefined
+      let terminal: StreamChunk | undefined
+      for await (const chunk of attempt(apiKey)) {
+        if (chunk.type === 'usage') {
+          usage = chunk
+        } else if (chunk.type === 'finish') {
+          terminal = chunk
+        } else {
+          emitted = true
+          yield chunk
+        }
+      }
+      const rateLimited = !emitted && terminal?.type === 'finish'
         && terminal.reason.kind === 'error'
         && terminal.reason.failure.code === 'RATE_LIMIT'
-      if (!rateLimited || this.config.resolveFallbackApiKey === undefined) {
-        yield* primaryChunks
-        return
+      if (rateLimited && this.config.resolveFallbackApiKey !== undefined) {
+        const fallbackKey = await this.config.resolveFallbackApiKey(options.provider, profile)
+        if (fallbackKey !== undefined && fallbackKey !== apiKey) {
+          yield* attempt(fallbackKey)
+          return
+        }
       }
-      const fallbackKey = await this.config.resolveFallbackApiKey(options.provider, profile)
-      if (fallbackKey === undefined || fallbackKey === apiKey) {
-        yield* primaryChunks
-        return
-      }
-      yield* attempt(fallbackKey)
+      if (usage !== undefined) yield usage
+      if (terminal !== undefined) yield terminal
     } catch (error: unknown) {
       if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
         throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
