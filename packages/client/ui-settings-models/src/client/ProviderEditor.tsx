@@ -359,11 +359,11 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       ? schema.setPath(profileDraft, ['apiKeyEnv'], keyRef)
       : profileDraft
     if (layout === 'pi-ai') {
-      next = fallbackKeyRemoval !== undefined
-        ? schema.deletePath(next, ['apiKeyFallbackEnv'])
-        : fallbackKeyValue.length > 0
-          ? schema.setPath(next, ['apiKeyFallbackEnv'], fallbackKeyRef)
-          : next
+      if (fallbackKeyRemoval !== undefined) {
+        next = schema.deletePath(next, ['apiKeyFallbackEnv'])
+      } else if (fallbackKeyValue.length > 0) {
+        next = schema.setPath(next, ['apiKeyFallbackEnv'], fallbackKeyRef)
+      }
     }
     if (props.credentialOnly !== true) {
       // The same checker refuses the save in the submit handler, so a card cannot reach this
@@ -608,8 +608,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
               {...fallbackKeyRemoval === undefined && savedFallbackCredential ? {
                 saved: {
                   masked: props.fallbackCredential?.masked,
-                  ...props.fallbackCredential?.writable
-                    ? { clear: () => { setFallbackKeyDraft({ ref: fallbackKeyRef }); setFailure(undefined) } } : {},
+                  ...(props.fallbackCredential?.writable && {
+                    clear: () => { setFallbackKeyDraft({ ref: fallbackKeyRef }); setFailure(undefined) },
+                  }),
                 },
               } : {}}
               placeholder={t('backupKeyPlaceholder')}
