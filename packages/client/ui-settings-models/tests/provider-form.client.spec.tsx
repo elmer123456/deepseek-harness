@@ -30,6 +30,7 @@ const PiAiConfig = Schema.object({
   providers: Schema.dict(Schema.object({
     apiKey: Schema.string().role('secret'),
     apiKeyEnv: Schema.string().role('credential-ref'),
+    apiKeyFallbackEnv: Schema.string().role('credential-ref'),
     displayName: Schema.string(),
     api: Schema.union(PROTOCOLS),
     baseURL: Schema.string(),
@@ -617,7 +618,7 @@ describe('model list editing', () => {
     const advanced = screen.getByRole('button', { name: en.customized })
     expect(models.getAttribute('aria-expanded')).toBe('true')
     expect(advanced.getAttribute('aria-expanded')).toBe('false')
-    expect(shownFields()).toEqual([en.keyInput])
+    expect(shownFields()).toEqual([en.keyInput, en.backupKeyInput])
     expect(screen.queryByRole('textbox', { name: en.baseUrl })).toBeNull()
 
     fireEvent.click(advanced)
@@ -1322,7 +1323,7 @@ describe('hand-declared providers', () => {
     // offers no route-level protocol to override them with.
     await mountSection({ providers: { openai: { apiKeyEnv: 'OPENAI_API_KEY' } } })
     openEditor('openai')
-    expect(shownFields()).toEqual([en.keyInput, en.baseUrl])
+    expect(shownFields()).toEqual([en.keyInput, en.backupKeyInput, en.baseUrl])
     cleanup()
 
     // A hand-declared route named its own protocol at creation, so editing it
@@ -1332,7 +1333,7 @@ describe('hand-declared providers', () => {
       declaredRoutes: ['acme-gateway'],
     })
     openEditor('acme-gateway')
-    expect(shownFields()).toEqual([en.keyInput, en.customDisplayName, en.baseUrl, en.customApi])
+    expect(shownFields()).toEqual([en.keyInput, en.backupKeyInput, en.customDisplayName, en.baseUrl, en.customApi])
   })
 
   it('requires a key before a keyless declared route switches to the Gemini protocol', async () => {

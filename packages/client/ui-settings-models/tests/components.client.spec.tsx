@@ -84,6 +84,7 @@ function capacityInputs(label: string): HTMLInputElement[] {
 /** Form of one pi-ai route's profile: a dict entry of the adapter row, and the whole form of a provider row. */
 const PiAiProfile = Schema.object({
   apiKeyEnv: Schema.string().role('credential-ref'),
+  apiKeyFallbackEnv: Schema.string().role('credential-ref'),
   api: Schema.union(['openai-completions', 'openai-responses', 'anthropic-messages']),
   baseURL: Schema.string(),
   reasoning: Schema.union(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
@@ -469,6 +470,25 @@ describe('ModelsSection', () => {
     fireEvent.click(within(card).getByText(en.apply))
     await waitFor(() => { expect(set).toHaveBeenCalledWith('TEAM_KEY', 'sk-team') })
     expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it('stores a backup key separately and writes only its credential reference', async () => {
+    const { mutate, set } = await mountFace(await withProviderRows())
+    const edit = screen.getByRole('button', { name: providerCopy(en.editProvider, TEAM_TARGET) })
+    const card = edit.closest('li')!
+    fireEvent.click(edit)
+    fireEvent.change(within(card).getByLabelText<HTMLInputElement>(en.keyInput), { target: { value: 'primary-secret' } })
+    fireEvent.change(within(card).getByLabelText<HTMLInputElement>(en.backupKeyInput), { target: { value: 'backup-secret' } })
+    fireEvent.click(within(card).getByText(en.apply))
+    await waitFor(() => {
+      expect(set.mock.calls).toEqual([
+        ['TEAM_KEY', 'primary-secret'],
+        ['TEAM_KEY_FALLBACK', 'backup-secret'],
+      ])
+    })
+    expect(mutate).toHaveBeenCalledWith('hub-team', [
+      { op: 'set', path: ['apiKeyFallbackEnv'], value: 'TEAM_KEY_FALLBACK' },
+    ], 0)
   })
 
   it('writes an edited field of a pi-ai provider row at the root of the row\'s own namespace', async () => {
@@ -2554,6 +2574,19 @@ describe('ModelsSection', () => {
     )
     expect(failure).toBe('credential is read-only')
     expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it('removes a stored backup credential before removing its profile', async () => {
+    const { face, controller, mutate, unset } = await mountSection()
+    await removeProviderProfile(operationsWith(face), controller, {
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'openai'],
+      fallbackCredentialRef: 'OPENAI_API_KEY_FALLBACK',
+    })
+    expect(unset).toHaveBeenCalledExactlyOnceWith('OPENAI_API_KEY_FALLBACK')
+    expect(mutate).toHaveBeenCalledWith('llm-pi-ai', [
+      { op: 'unset', path: ['providers', 'openai'] },
+    ], undefined)
   })
 
 })

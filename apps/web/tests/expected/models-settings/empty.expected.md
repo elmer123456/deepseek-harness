@@ -64,6 +64,10 @@
     - textbox "API 密钥":
       - /placeholder: 留空使用环境认证（MINIMAX_CN_API_KEY）
     - paragraph: 未检测到环境变量。请填写 API 密钥，或设置环境变量 MINIMAX_CN_API_KEY。
+    - text: 备用 API 密钥
+    - textbox "备用 API 密钥":
+      - /placeholder: 可选的第二个 API 密钥
+    - paragraph: 仅当此提供商返回 HTTP 429 时才会自动尝试。若账户共享额度，两个密钥仍可能同时受限。
     - region "模型":
       - button "模型" [expanded]
       - button "获取可用模型"

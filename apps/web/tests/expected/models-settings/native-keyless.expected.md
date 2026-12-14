@@ -59,6 +59,10 @@
       - option "xiaomi-token-plan-sgp"
       - option "zai"
       - option "zai-coding-cn"
+    - text: 备用 API 密钥
+    - textbox "备用 API 密钥":
+      - /placeholder: 可选的第二个 API 密钥
+    - paragraph: 仅当此提供商返回 HTTP 429 时才会自动尝试。若账户共享额度，两个密钥仍可能同时受限。
     - region "模型":
       - button "模型" [expanded]
       - button "获取可用模型"

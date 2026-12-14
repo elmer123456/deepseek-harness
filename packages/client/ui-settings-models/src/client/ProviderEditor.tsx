@@ -41,7 +41,7 @@ import { FoldSection } from './FoldSection.tsx'
 import { ModelListEditor } from './ModelListEditor.tsx'
 import { validateReasoningEfforts } from './ModelReasoningEfforts.tsx'
 import type { ReasoningEffortsFailure } from './ModelReasoningEfforts.tsx'
-import { deriveKeyRef, protocolChoices, reasoningLevelChoices } from './store.ts'
+import { deriveFallbackKeyRef, deriveKeyRef, protocolChoices, reasoningLevelChoices } from './store.ts'
 import { useInvalidFocus } from './useInvalidFocus.ts'
 import { protocolLabel } from './protocol-label.ts'
 import { protocolNeedsKey, protocolReasoningLevels } from './protocol-rules.ts'
@@ -103,6 +103,8 @@ export interface ProviderEditorProps {
   nativeAuth?: LlmNativeAuth
   /** Redacted state of the profile's named credential reference, from the page snapshot. */
   credential?: CredentialInfo
+  /** Redacted state of the profile's optional rate-limit backup credential. */
+  fallbackCredential?: CredentialInfo
   /** Redacted checks for the profile's named reference or the provider's native variables. */
   credentialChecks?: Readonly<Record<string, CredentialInfo>>
   /** Section copy. */
@@ -224,6 +226,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const [keyDraft, setKeyDraft] = useState<string | { readonly ref: string; readonly removed?: true }>()
   const keyText = typeof keyDraft === 'string' ? keyDraft : ''
   const keyRemoval = typeof keyDraft === 'object' ? keyDraft : undefined
+  const [fallbackKeyDraft, setFallbackKeyDraft] = useState<string | { readonly ref: string; readonly removed?: true }>()
+  const fallbackKeyText = typeof fallbackKeyDraft === 'string' ? fallbackKeyDraft : ''
+  const fallbackKeyRemoval = typeof fallbackKeyDraft === 'object' ? fallbackKeyDraft : undefined
   const [busy, setBusy] = useState(false)
   const [listBusy, setListBusy] = useState(false)
   const { onBusyChange, onClose } = props
@@ -260,6 +265,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     const value = schema.getPath(source, [key])
     return typeof value === 'string' && value.trim().length > 0 ? value : undefined
   }
+  const fallbackKeyRef = stringAt(draft, 'apiKeyFallbackEnv')
+    ?? stringAt(fallback, 'apiKeyFallbackEnv')
+    ?? deriveFallbackKeyRef(keyRef)
   const setField = (key: string, next: string | undefined): void => {
     // A value of nothing but whitespace is cleared, not stored: `stringAt`
     // already reports it as absent, so the field would otherwise render empty
@@ -305,11 +313,13 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     ? undefined
     : retryPolicyFailure(schema, retryNode, schema.getPath(draft, ['retryPolicy']), retryDefaults, t)
   const keyFailure = apiKeyFailure(keyText)
+  const fallbackKeyFailure = apiKeyFailure(fallbackKeyText)
   // What a probe or a write must carry: the typed key with paste whitespace
   // removed. A blank field yields an empty string, which both call sites read
   // as "no key supplied" rather than as a key — that is how a card whose
   // provider already has a stored key is edited without re-entering it.
   const keyValue = keyText.trim()
+  const fallbackKeyValue = fallbackKeyText.trim()
   // A route whose protocol cannot authenticate without a key needs a key reference or a typed key.
   const protocolNeedsKeyHere = layout === 'pi-ai' && protocolNeedsKey(probeApi)
     && stringAt(draft, 'apiKeyEnv') === undefined && stringAt(fallback, 'apiKeyEnv') === undefined
@@ -344,10 +354,17 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     const profileDraft = clearsDerivedRef ? schema.deletePath(draft, ['apiKeyEnv']) : draft
     // A pi-ai profile names the conventional reference only when this page is
     // about to store a key. Otherwise the provider keeps its native auth path.
-    const next = layout === 'pi-ai' && stringAt(profileDraft, 'apiKeyEnv') === undefined
+    let next = layout === 'pi-ai' && stringAt(profileDraft, 'apiKeyEnv') === undefined
       && stringAt(schema.getPath(namespace.base, settingsPath), 'apiKeyEnv') === undefined && keyValue.length > 0
       ? schema.setPath(profileDraft, ['apiKeyEnv'], keyRef)
       : profileDraft
+    if (layout === 'pi-ai') {
+      if (fallbackKeyRemoval !== undefined) {
+        next = schema.deletePath(next, ['apiKeyFallbackEnv'])
+      } else if (fallbackKeyValue.length > 0) {
+        next = schema.setPath(next, ['apiKeyFallbackEnv'], fallbackKeyRef)
+      }
+    }
     if (props.credentialOnly !== true) {
       // The same checker refuses the save in the submit handler, so a card cannot reach this
       // with a bad row; it stays because the schema check below would refuse
@@ -379,6 +396,11 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       // A later settings failure cannot restore a secret that was deleted.
       setKeyDraft({ ...keyRemoval, removed: true })
     }
+    if (fallbackKeyRemoval !== undefined && fallbackKeyRemoval.removed !== true) {
+      const removed = await operations.removeCredential(fallbackKeyRemoval.ref)
+      if (removed !== undefined) return { message: removed }
+      setFallbackKeyDraft({ ...fallbackKeyRemoval, removed: true })
+    }
     if (ops.length > 0) {
       const written = await operations.writeSettings(ns, ops, expectedRevision)
       if (written.kind === 'conflict') return { message: t('conflict') }
@@ -391,7 +413,12 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       const stored = await operations.storeCredential(keyRef, keyValue)
       if (stored !== undefined) return { message: stored }
     }
+    if (fallbackKeyValue.length > 0) {
+      const stored = await operations.storeCredential(fallbackKeyRef, fallbackKeyValue)
+      if (stored !== undefined) return { message: stored }
+    }
     setKeyDraft('')
+    setFallbackKeyDraft('')
     return undefined
   }
 
@@ -433,6 +460,8 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const detectedVisibleRef = detectedRef === undefined || !visibleRefs.includes(detectedRef) ? undefined : detectedRef
   const missingRefs = checkedRefs.length > 0 && checkedRefs.every(([, info]) => info?.configured === false)
   const savedCredential = detected?.[1]?.source === 'file' && detectedVisibleRef !== undefined
+  const savedFallbackCredential = props.fallbackCredential?.configured === true
+    && props.fallbackCredential.source === 'file'
   // No hint accompanies a saved key, a typed draft, or a staged removal: `credentials.describe` reports
   // only the source in effect, so the environment status behind the saved key is unknown until Apply.
   // The hint reports the environment fallback, or a removal that completed before its settings write failed.
@@ -463,6 +492,11 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     setFailure(undefined)
   }, [savedCredential])
 
+  const changeFallbackKey = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
+    setFallbackKeyDraft(event.target.value === '' && savedFallbackCredential ? undefined : event.target.value)
+    setFailure(undefined)
+  }, [savedFallbackCredential])
+
   const changeRetry = useCallback((next: Record<string, unknown> | undefined): void => {
     setDraft(current => next === undefined
       ? schema.deletePath(current, ['retryPolicy'])
@@ -471,7 +505,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
 
   const submit = useCallback((): void => {
     if ((props.credentialOnly !== true && modelFailure !== undefined)
-      || retryFailure !== undefined || shownKeyFailure !== undefined) {
+      || retryFailure !== undefined || shownKeyFailure !== undefined || fallbackKeyFailure !== undefined) {
       // The retry fields sit in a fold that may be closed; the model list unfolds its own rows.
       if (retryFailure !== undefined) setCustomizedOpen(true)
       setRefused({ attempt: refused.attempt + 1, keyMissing: protocolKeyMissing })
@@ -481,7 +515,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     void apply()
   }, [
     apply, modelFailure, protocolKeyMissing, props.credentialOnly, props.onSubmitCredential, refused.attempt,
-    retryFailure, shownKeyFailure,
+    fallbackKeyFailure, retryFailure, shownKeyFailure,
   ])
 
   if (node === undefined) {
@@ -565,6 +599,31 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
             {shownKeyFailure !== undefined
               && <p className={styles[keyRequirementQuiet ? 'advancedHint' : 'error']}>{t(shownKeyFailure)}</p>}
           </div>}
+        {layout === 'pi-ai' && (
+          <div className={styles['field']}>
+            <span className={styles['fieldLabel']}>{t('backupKeyInput')}</span>
+            <ApiKeyInput
+              t={t}
+              value={fallbackKeyText}
+              {...fallbackKeyRemoval === undefined && savedFallbackCredential ? {
+                saved: {
+                  masked: props.fallbackCredential?.masked,
+                  ...(props.fallbackCredential?.writable && {
+                    clear: () => { setFallbackKeyDraft({ ref: fallbackKeyRef }); setFailure(undefined) },
+                  }),
+                },
+              } : {}}
+              placeholder={t('backupKeyPlaceholder')}
+              aria-label={t('backupKeyInput')}
+              invalid={fallbackKeyFailure !== undefined}
+              disabled={disabled || fallbackKeyRemoval?.removed === true}
+              onChange={changeFallbackKey}
+            />
+            <p className={styles['advancedHint']}>{t('backupKeyHint')}</p>
+            {fallbackKeyFailure !== undefined
+              && <p className={styles['error']}>{t(fallbackKeyFailure)}</p>}
+          </div>
+        )}
         {props.credentialOnly !== true
           && (
             <>
@@ -713,7 +772,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
           || (props.credentialRequired === true && keyValue.length === 0)}
         submitLabelKey={props.submitLabelKey ?? 'apply'}
         submitBusyLabelKey={props.submitBusyLabelKey ?? 'applying'}
-        cancelLabelKey={keyRemoval?.removed === true ? 'close' : props.cancelLabelKey ?? 'cancel'}
+        cancelLabelKey={keyRemoval?.removed === true || fallbackKeyRemoval?.removed === true ? 'close' : props.cancelLabelKey ?? 'cancel'}
         onCancel={onCancel}
         onSubmit={submit}
       >

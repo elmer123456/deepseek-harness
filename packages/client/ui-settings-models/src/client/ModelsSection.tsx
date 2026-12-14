@@ -93,6 +93,8 @@ interface EditorTarget extends ProviderIdentity {
   settingsPath: readonly string[]
   /** Writable credential identified under this page's conventional reference. */
   credentialRef?: string
+  /** Writable secondary credential used for rate-limit failover. */
+  fallbackCredentialRef?: string
   /** The adapter reports this route as one it does not ship (see {@link ProviderEditorProps.declared}). */
   declared?: boolean
   /** The route's catalog endpoint (see {@link ProviderEditorProps.defaultBaseURL}). */
@@ -145,6 +147,7 @@ function renderProviderEditor({ target, row, ...props }: ProviderEditorRenderPro
       {...target.baseURLEnv === undefined ? {} : { baseURLEnv: target.baseURLEnv }}
       {...target.nativeAuth === undefined ? {} : { nativeAuth: target.nativeAuth }}
       {...row.credential === undefined ? {} : { credential: row.credential }}
+      {...row.fallbackCredential === undefined ? {} : { fallbackCredential: row.fallbackCredential }}
       {...row.credentialChecks === undefined ? {} : { credentialChecks: row.credentialChecks }}
       {...props}
     />
@@ -152,9 +155,10 @@ function renderProviderEditor({ target, row, ...props }: ProviderEditorRenderPro
 }
 
 /** The add card's catalog editor, whose close reports back to the draft it was opened for. */
-function DraftProviderEditor({ draft, credentialChecks, schema, operations, t, readOnly, onClose, onBusyChange }: {
+function DraftProviderEditor({ draft, credentialChecks, fallbackCredential, schema, operations, t, readOnly, onClose, onBusyChange }: {
   readonly draft: CatalogDraft
   readonly credentialChecks: ProviderEditorProps['credentialChecks']
+  readonly fallbackCredential: ProviderEditorProps['fallbackCredential']
   readonly schema: SettingsSchemaOperations
   readonly operations: ModelsOperations
   readonly t: (key: keyof typeof en) => string
@@ -175,6 +179,7 @@ function DraftProviderEditor({ draft, credentialChecks, schema, operations, t, r
       {...draft.target.defaultBaseURL === undefined ? {} : { defaultBaseURL: draft.target.defaultBaseURL }}
       {...draft.target.baseURLEnv === undefined ? {} : { baseURLEnv: draft.target.baseURLEnv }}
       {...draft.target.nativeAuth === undefined ? {} : { nativeAuth: draft.target.nativeAuth }}
+      {...fallbackCredential === undefined ? {} : { fallbackCredential }}
       {...credentialChecks === undefined ? {} : { credentialChecks }}
       t={t}
       readOnly={readOnly}
@@ -198,10 +203,16 @@ function DraftProviderEditor({ draft, credentialChecks, schema, operations, t, r
 export async function removeProviderProfile(
   operations: ModelsOperations,
   controller: ModelsSettingsStore,
-  target: { settingsNs: string; settingsPath: readonly string[]; credentialRef?: string },
+  target: {
+    settingsNs: string
+    settingsPath: readonly string[]
+    credentialRef?: string
+    fallbackCredentialRef?: string
+  },
 ): Promise<string | undefined> {
-  if (target.credentialRef !== undefined) {
-    const credential = await operations.removeCredential(target.credentialRef)
+  for (const ref of [target.credentialRef, target.fallbackCredentialRef]) {
+    if (ref === undefined) continue
+    const credential = await operations.removeCredential(ref)
     if (credential !== undefined) return credential
   }
   const written = await operations.writeSettings(
@@ -252,12 +263,18 @@ function targetOf(row: ProviderRow): EditorTarget {
     && row.credential.writable
     ? managedRef
     : undefined
+  const fallbackCredentialRef = row.apiKeyFallbackEnv !== undefined
+    && row.fallbackCredential?.configured === true
+    && row.fallbackCredential.writable
+    ? row.apiKeyFallbackEnv
+    : undefined
   return {
     provider: row.entry.provider,
     displayName: row.entry.displayName,
     settingsNs: row.entry.settingsNs,
     settingsPath: row.entry.settingsPath,
     ...credentialRef === undefined ? {} : { credentialRef },
+    ...fallbackCredentialRef === undefined ? {} : { fallbackCredentialRef },
     // Only declared routes may expose route-owned fields.
     ...row.entry.declared === true ? { declared: true } : {},
     ...row.entry.defaultBaseURL === undefined ? {} : { defaultBaseURL: row.entry.defaultBaseURL },
@@ -466,6 +483,14 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
         <p className={styles['intro']}>{t('intro')}</p>
       </div>
     )
+  }
+
+  let deleteDescription = ''
+  if (deleteTarget !== undefined) {
+    const description = deleteTarget.credentialRef === undefined && deleteTarget.fallbackCredentialRef === undefined
+      ? t('deleteDescription')
+      : t('deleteDescriptionWithCredential')
+    deleteDescription = providerCopy(description, deleteTarget)
   }
 
   return (
@@ -717,6 +742,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       key={draft.target.provider}
                       draft={draft}
                       credentialChecks={addRow?.credentialChecks}
+                      fallbackCredential={addRow?.fallbackCredential}
                       schema={schema}
                       operations={operations}
                       t={t}
@@ -780,14 +806,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
         onClose={closeDelete}
         title={deleteTarget === undefined ? '' : providerCopy(t('deleteTitle'), deleteTarget)}
         closeLabel={t('close')}
-        description={deleteTarget === undefined
-          ? ''
-          : providerCopy(
-            deleteTarget.credentialRef === undefined
-              ? t('deleteDescription')
-              : t('deleteDescriptionWithCredential'),
-            deleteTarget,
-          )}
+        description={deleteDescription}
         className={styles['deleteDialog'] as string}
         footer={(
           <>

@@ -1,0 +1,50 @@
+name: Fork PR validation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [master]
+
+permissions:
+  contents: read
+
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+
+concurrency:
+  group: fork-pr-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  full-tests:
+    if: github.event.pull_request.number == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      CI: 'true'
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whitespace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: git diff --check "$BASE_SHA...$HEAD_SHA"
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5.0.0
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '^24.22.3'
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build native system addon
+        run: pnpm run build:native-system
+      - name: Run full unit and integration test suite
+        run: pnpm exec vitest run --testTimeout=30000
+        env:
+          TMPDIR: ${{ runner.temp }}

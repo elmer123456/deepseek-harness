@@ -540,6 +540,44 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.paths).toEqual(['/chat/completions'])
   })
 
+  it('rotates to the backup API key on HTTP 429 and replays the same conversation context', async () => {
+    vi.stubEnv('PI_FALLBACK_KEY', 'backup-test-key')
+    const server = await mockServer([
+      { status: 429, body: JSON.stringify({ error: { message: 'rate limit reached' } }) },
+      { events: textEvents },
+    ])
+    const ctx = await harness(server.url, { apiKeyFallbackEnv: 'PI_FALLBACK_KEY' })
+    const messages = [createUserMessage({
+      content: [{ type: 'text', text: 'continue this conversation' }],
+      source: { kind: 'test' },
+    })]
+
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages })
+
+    expect(result.finish).toEqual({ kind: 'stop' })
+    expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
+    expect(server.headers.map(headers => headers['authorization'])).toEqual([
+      'Bearer test-key',
+      'Bearer backup-test-key',
+    ])
+    expect(server.requests).toHaveLength(2)
+    expect(server.requests[1]).toEqual(server.requests[0])
+  })
+
+  it('does not rotate on an account quota exhaustion response', async () => {
+    vi.stubEnv('PI_FALLBACK_KEY', 'backup-test-key')
+    const server = await mockServer([
+      { status: 429, body: JSON.stringify({ error: { message: 'insufficient quota for account' } }) },
+      { events: textEvents },
+    ])
+    const ctx = await harness(server.url, { apiKeyFallbackEnv: 'PI_FALLBACK_KEY' })
+
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'QUOTA' } })
+    expect(server.requests).toHaveLength(1)
+  })
+
   it('uses the resolved catalog context window for usage-based overflow detection', async () => {
     const model = getBuiltinModels('deepseek').find(candidate => candidate.id === 'deepseek-flash')
     if (model === undefined) throw new Error('deepseek-flash missing from pi-ai test catalog')
@@ -1501,4 +1539,29 @@ it.each([
   expect(read.mock.calls[0]?.[1]).toEqual(expected)
   expect(JSON.stringify(server.requests[0])).toContain(`${expected.width}x${expected.height}`)
   expect(ref).toMatchObject({ width: 1146, height: 3657 })
+})
+it('streams primary output while a backup key is configured', async () => {
+  vi.stubEnv('PI_FALLBACK_KEY', 'backup-test-key')
+  const server = await mockServer([{ events: textEvents.slice(0, 2), holdOpen: true }])
+  const ctx = await harness(server.url, { apiKeyFallbackEnv: 'PI_FALLBACK_KEY' })
+  const controller = new AbortController()
+  const iterator = ctx.llm.stream({
+    provider: 'deepseek', model: 'deepseek-flash', messages: [], signal: controller.signal,
+  })[Symbol.asyncIterator]()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  onTestFinished(async () => {
+    clearTimeout(timer)
+    controller.abort()
+    await iterator.return?.()
+  })
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error('output was buffered until the stream ended')) }, 3000)
+  })
+  expect(await Promise.race([iterator.next(), timeout])).toMatchObject({
+    done: false, value: { type: 'block-start', blockType: 'text' },
+  })
+  expect(await Promise.race([iterator.next(), timeout])).toMatchObject({
+    done: false, value: { type: 'text-delta', text: 'hello' },
+  })
+  expect(server.requests).toHaveLength(1)
 })

@@ -98,9 +98,9 @@ export interface ProviderSpec {
   /** The route's materialized models, in configuration order. */
   models: readonly Model<Api>[]
   /**
-   * Whether the profile names a credential, which it does through `apiKeyEnv`
-   * alone: configuration carries the reference, never the secret. Only that
-   * decides whether {@link routeAuth} adds the harness's own api-key method to
+   * Whether the profile names an API-key credential through `apiKeyEnv` or
+   * `apiKeyFallbackEnv`: configuration carries references, never secrets. This
+   * decides whether {@link routeAuth} adds the harness's own API-key method to
    * a catalog provider that offers none; the key itself still arrives per
    * request, never at construction.
    */
